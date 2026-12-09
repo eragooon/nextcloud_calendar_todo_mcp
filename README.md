@@ -43,6 +43,11 @@ Authorization Server, `auth.py`) · Caddy auf dem VPS.
   (z. B. am Handy), schlägt das Schreiben fehl statt die Änderung zu überschreiben.
 - Gelöschte Notizen landen im Nextcloud-Papierkorb des `obsidian_user`; überschriebene
   Notizen sind über die Nextcloud-Versionen wiederherstellbar.
+- Anmeldung von claude.ai: Access-Tokens gelten 1 h, Refresh-Tokens
+  `REFRESH_TOKEN_DAYS` (Standard 30) und werden bei jeder Nutzung erneuert. Wer den
+  Connector länger nicht nutzt, muss sich neu verbinden. Tokens lassen sich über
+  `/revoke` (RFC 7009) widerrufen; alles zurücksetzen:
+  `sudo rm /var/lib/obscal/tokens.json && sudo systemctl restart obscal`.
 - `.instructions.md` enthält die Verhaltensregeln für Claude (z. B. Rückfrage vor
   dem Löschen). Den Inhalt in claude.ai als Projekt-Anweisung hinterlegen.
 

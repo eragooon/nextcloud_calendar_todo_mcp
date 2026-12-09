@@ -133,3 +133,13 @@ async def call(name: str, **kwargs) -> str:
     if inspect.isawaitable(result):
         result = await result
     return result
+
+
+@pytest.fixture(scope="session")
+def app_client():
+    """One TestClient for the whole session: the MCP app can be started only once."""
+    from starlette.testclient import TestClient
+
+    with TestClient(server.mcp.streamable_http_app(),
+                    base_url="https://obscal.example.org") as c:
+        yield c

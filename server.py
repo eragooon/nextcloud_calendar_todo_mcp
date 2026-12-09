@@ -40,7 +40,7 @@ import caldav
 from dotenv import load_dotenv
 from icalendar import Alarm, Calendar, Event, Todo, vText
 from loguru import logger
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -107,6 +107,8 @@ PORT: int = int(os.environ.get("PORT", "8000"))
 RESOURCE_SERVER_URL: str = os.environ.get(
     "RESOURCE_SERVER_URL", f"http://{HOST}:{PORT}"
 ).rstrip("/")
+# How long claude.ai stays logged in without using the connector
+REFRESH_TOKEN_DAYS: int = int(os.environ.get("REFRESH_TOKEN_DAYS", "30"))
 TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Europe/Berlin"))
 # Calendars Claude must never see (e.g. calendars shared by other people)
 EXCLUDED_CALENDARS: set[str] = {
@@ -122,6 +124,7 @@ OBSIDIAN_VAULT_PATH: str = os.environ.get("OBSIDIAN_VAULT_PATH", "")
 _oauth_provider = SimpleOAuthProvider(
     OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_REDIRECT_URI, RESOURCE_SERVER_URL,
     tokens_file=STATE_DIR / "tokens.json",
+    refresh_ttl=REFRESH_TOKEN_DAYS * 86400,
 )
 
 _external_host = urlparse(RESOURCE_SERVER_URL).netloc
@@ -146,6 +149,7 @@ mcp = FastMCP(
         # Our own authorization server only issues tokens for this one resource.
         validate_token_resource=False,
         client_registration_options=ClientRegistrationOptions(enabled=False),
+        revocation_options=RevocationOptions(enabled=True),
     ),
 )
 
