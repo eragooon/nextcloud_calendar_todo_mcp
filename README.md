@@ -48,8 +48,10 @@ Authorization Server, `auth.py`) · Caddy auf dem VPS.
   Connector länger nicht nutzt, muss sich neu verbinden. Tokens lassen sich über
   `/revoke` (RFC 7009) widerrufen; alles zurücksetzen:
   `sudo rm /var/lib/obscal/tokens.json && sudo systemctl restart obscal`.
-- `.instructions.md` enthält die Verhaltensregeln für Claude (z. B. Rückfrage vor
-  dem Löschen). Den Inhalt in claude.ai als Projekt-Anweisung hinterlegen.
+- Die Verhaltensregeln für Claude (erst lesen, dann schreiben; Rückfrage vor dem
+  Löschen) liefert der Server selbst mit: als MCP-`instructions` beim Verbinden
+  (`SERVER_INSTRUCTIONS` in `server.py`) und in den Tool-Beschreibungen. Sie gelten
+  damit in jedem Chat, auch ohne Projekt.
 
 ---
 

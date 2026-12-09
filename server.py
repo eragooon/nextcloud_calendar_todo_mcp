@@ -134,8 +134,37 @@ _transport_security = TransportSecuritySettings(
     allowed_origins=["http://127.0.0.1:*", "http://localhost:*", f"https://{_external_host}"],
 )
 
+# Sent to the client on connect; applies in every chat, not only in a project.
+SERVER_INSTRUCTIONS = """\
+obscal gives access to the user's Nextcloud calendars, Nextcloud Tasks and their
+Obsidian vault (Markdown notes). The user writes German; answer in German.
+
+Read before you write:
+- Before creating an event, call list_events for that day to spot overlaps and
+  duplicates; mention conflicts to the user.
+- Before creating a todo, check list_todos for an existing one.
+- Before writing a note on a topic, search_notes first and prefer append_note to an
+  existing note over creating a near-duplicate. Read a note before edit_note.
+
+Deleting and overwriting only after the user confirms:
+- delete_note works in two steps; show the preview and pass the confirm_code only
+  after the user explicitly said yes in a later message.
+- Call delete_event / delete_todo only after the user confirmed which entry.
+- create_note(overwrite=True) only when the user asked to replace the note.
+
+Text: umlauts, dashes, quotes and brackets are fine. Keep titles short and put
+details into the description or the note body.
+
+UIDs: keep the UID returned by create_* in the conversation; update_* and delete_*
+need it. list_events and list_todos show UIDs of existing entries.
+
+Errors: pass the full "ERROR in ..." text to the user. [Verbindung] = Nextcloud
+unreachable, [Auth] = credentials rejected. Retry at most once.
+"""
+
 mcp = FastMCP(
     "obscal",
+    instructions=SERVER_INSTRUCTIONS,
     host=HOST,
     port=PORT,
     stateless_http=True,
@@ -630,6 +659,9 @@ def create_event(
 ) -> str:
     """Create a calendar event in the personal Nextcloud Calendar.
 
+    Call list_events for the same day first and tell the user about overlaps
+    or an existing identical event.
+
     Args:
         title:               Event title (SUMMARY field).
         dtstart:             Start datetime in ISO 8601.
@@ -677,6 +709,9 @@ def create_family_event(
 ) -> str:
     """Create a calendar event in the family Nextcloud Calendar.
 
+    Call list_events for the same day first and tell the user about overlaps
+    or an existing identical event.
+
     Args:
         title:               Event title (SUMMARY field).
         dtstart:             Start datetime in ISO 8601.
@@ -713,6 +748,8 @@ def create_todo(
 ) -> str:
     """Create a task/todo in Nextcloud Tasks.
 
+    Check list_todos first so the same task is not created twice.
+
     Args:
         title:       Task title (SUMMARY field).
         due:         Optional due date or datetime in ISO 8601.
@@ -748,6 +785,9 @@ def create_todo(
 def delete_event(uid: str) -> str:
     """Delete a Claude-created calendar event by UID.
 
+    Only call this after the user explicitly confirmed deleting this event
+    (name it with date and title before asking).
+
     Only events created by Claude (tagged X-CLAUDE-CREATED) can be deleted.
 
     Args:
@@ -769,6 +809,8 @@ def delete_event(uid: str) -> str:
 @mcp.tool(annotations=_DESTRUCTIVE)
 def delete_todo(uid: str) -> str:
     """Delete a Claude-created todo by UID.
+
+    Only call this after the user explicitly confirmed deleting this task.
 
     Only todos created by Claude (tagged X-CLAUDE-CREATED) can be deleted.
 

@@ -19,3 +19,14 @@ def test_all_tools_registered():
             "recent_notes"} <= names
     delete = server.mcp._tool_manager.get_tool("delete_note")
     assert delete.annotations.destructive_hint is True
+
+
+def test_rules_reach_the_client():
+    """The rules travel with the server: instructions on connect + tool descriptions."""
+    assert "delete_note works in two steps" in server.mcp.instructions
+    tools = {t.name: t.description for t in server.mcp._tool_manager.list_tools()}
+    assert "explicitly confirmed" in tools["delete_event"]
+    assert "explicitly confirmed" in tools["delete_todo"]
+    assert "list_events" in tools["create_event"]
+    assert "search_notes" in tools["create_note"]
+    assert "Never pass the code in the same turn" in tools["delete_note"]

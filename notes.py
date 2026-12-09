@@ -412,6 +412,9 @@ def register_note_tools(mcp: FastMCP, vault: Vault, error_response) -> None:
     async def create_note(path: str, content: str, overwrite: bool = False) -> str:
         """Create a new Markdown note in the Obsidian vault. Missing folders are created.
 
+        Run search_notes on the topic first; if a matching note exists, prefer
+        append_note over creating a near-duplicate.
+
         Args:
             path:      Path relative to the vault root, e.g. "Inbox/Einkauf.md".
                        ".md" is added if no extension is given.
