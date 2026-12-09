@@ -22,7 +22,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 
-_TOKENS_FILE = Path(__file__).parent / "tokens.json"
+_DEFAULT_TOKENS_FILE = Path(__file__).parent / "tokens.json"
 
 
 class SimpleOAuthProvider:
@@ -32,8 +32,10 @@ class SimpleOAuthProvider:
         client_secret: str,
         redirect_uri: str,
         base_url: str,
+        tokens_file: Path = _DEFAULT_TOKENS_FILE,
     ) -> None:
         self._base_url = base_url
+        self._tokens_file = Path(tokens_file)
         self._clients: dict[str, OAuthClientInformationFull] = {
             client_id: OAuthClientInformationFull(
                 client_id=client_id,
@@ -54,10 +56,10 @@ class SimpleOAuthProvider:
 
     # ── Persistence ────────────────────────────────────────────────────────────
     def _load(self) -> None:
-        if not _TOKENS_FILE.exists():
+        if not self._tokens_file.exists():
             return
         try:
-            data = json.loads(_TOKENS_FILE.read_text())
+            data = json.loads(self._tokens_file.read_text())
             for tok, info in data.items():
                 self._refresh_tokens[tok] = RefreshToken(
                     token=tok,
@@ -73,8 +75,8 @@ class SimpleOAuthProvider:
                 tok: {"client_id": rt.client_id, "scopes": rt.scopes}
                 for tok, rt in self._refresh_tokens.items()
             }
-            _TOKENS_FILE.write_text(json.dumps(data))
-            _TOKENS_FILE.chmod(0o600)
+            self._tokens_file.write_text(json.dumps(data))
+            self._tokens_file.chmod(0o600)
         except Exception:
             pass
 

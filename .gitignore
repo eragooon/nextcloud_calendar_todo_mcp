@@ -15,3 +15,7 @@ tokens.json
 # Editor
 .vscode/
 *.swp
+
+# Logs (local runs)
+*.log
+*.log.gz

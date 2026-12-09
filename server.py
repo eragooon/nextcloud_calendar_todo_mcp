@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
-MCP Server — Nextcloud Calendar & Tasks via CalDAV.
+MCP Server — Nextcloud Calendar, Tasks (CalDAV) and Obsidian vault (WebDAV).
 
 Exposes tools over HTTPS (Streamable-HTTP transport):
+  • list_calendars      → names of all calendars / task lists
+  • list_events         → events in a date range (recurrences expanded)
+  • list_todos          → open (or all) tasks
+  • complete_todo(uid)  → marks a task as completed
   • create_event        → writes a VEVENT into the personal calendar
   • create_family_event → writes a VEVENT into the family calendar
   • create_todo         → writes a VTODO  into the tasks calendar
@@ -10,15 +14,17 @@ Exposes tools over HTTPS (Streamable-HTTP transport):
   • delete_todo(uid)    → removes a Claude-created todo
   • update_event(uid)   → patches a Claude-created event
   • update_todo(uid)    → patches a Claude-created todo
+  • Obsidian notes      → see notes.py (enabled when OBSIDIAN_* is configured)
 
 Recurring events are supported via RRULE (daily/weekly/monthly/yearly) with
 optional interval, byday, until, and count parameters.
 
 All Claude-created entries are tagged with X-CLAUDE-CREATED:TRUE.
-delete/update refuse to touch entries without that tag.
+delete/update refuse to touch entries without that tag (complete_todo works on
+every task, since completing is what the user does with their own tasks).
 
 Authentication: OAuth 2.0 Authorization Code + PKCE  (see auth.py).
-Transport:      HTTP Streamable-HTTP (served directly via Tailscale Funnel).
+Transport:      HTTP Streamable-HTTP, published via Caddy on a VPS (WireGuard).
 """
 
 import os
@@ -26,7 +32,9 @@ import sys
 import traceback
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import caldav
 from dotenv import load_dotenv
@@ -35,11 +43,17 @@ from loguru import logger
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
 
 from auth import SimpleOAuthProvider
+from notes import Vault, VaultError, register_note_tools
 
-load_dotenv()
+# All settings come from the .env next to this file (already-set env vars win).
+_ENV_FILE = Path(__file__).parent / ".env"
+load_dotenv(_ENV_FILE)
+
+STATE_DIR = Path(os.environ.get("STATE_DIR", Path(__file__).parent))
 
 # ── Logging ────────────────────────────────────────────────────────────────────
 _LOG_FMT = "{time:YYYY-MM-DD HH:mm:ss} | {level:<8} | {message}"
@@ -47,7 +61,7 @@ _LOG_FMT = "{time:YYYY-MM-DD HH:mm:ss} | {level:<8} | {message}"
 logger.remove()
 logger.add(sys.stderr, level="INFO", format=_LOG_FMT)
 
-_log_file = "/var/log/nextcloud-mcp.log"
+_log_file = STATE_DIR / "nextcloud-mcp.log"
 try:
     logger.add(
         _log_file,
@@ -59,18 +73,24 @@ try:
     )
     logger.debug(f"File logging active: {_log_file}")
 except (PermissionError, OSError):
-    _log_file = "/tmp/nextcloud-mcp.log"
-    logger.add(
-        _log_file,
-        level="DEBUG",
-        format=_LOG_FMT,
-        rotation="10 MB",
-        retention="14 days",
-        compression="gz",
-    )
-    logger.warning(f"/var/log not writable – logging to fallback: {_log_file}")
+    logger.warning(f"{_log_file} not writable – logging to stderr/journal only")
 
 # ── Config ─────────────────────────────────────────────────────────────────────
+_PLACEHOLDER = "HIER_EINTRAGEN"
+_REQUIRED = [
+    "NEXTCLOUD_URL", "NEXTCLOUD_USER", "NEXTCLOUD_APP_PASSWORD",
+    "CALENDAR_NAME", "TASKS_CALENDAR_NAME", "OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET",
+    "RESOURCE_SERVER_URL",
+]
+_missing = [k for k in _REQUIRED if os.environ.get(k, "").strip() in ("", _PLACEHOLDER)]
+_missing += [
+    k for k in ("OBSIDIAN_NC_USER", "OBSIDIAN_NC_PASSWORD", "OBSIDIAN_VAULT_PATH")
+    if os.environ.get(k, "").strip() == _PLACEHOLDER
+]
+if _missing:
+    logger.error(f"Fehlende Einstellungen in {_ENV_FILE}: {', '.join(_missing)}")
+    sys.exit(1)
+
 NEXTCLOUD_URL: str = os.environ["NEXTCLOUD_URL"].rstrip("/")
 NEXTCLOUD_USER: str = os.environ["NEXTCLOUD_USER"]
 NEXTCLOUD_APP_PASSWORD: str = os.environ["NEXTCLOUD_APP_PASSWORD"]
@@ -87,10 +107,21 @@ PORT: int = int(os.environ.get("PORT", "8000"))
 RESOURCE_SERVER_URL: str = os.environ.get(
     "RESOURCE_SERVER_URL", f"http://{HOST}:{PORT}"
 ).rstrip("/")
+TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Europe/Berlin"))
+# Calendars Claude must never see (e.g. calendars shared by other people)
+EXCLUDED_CALENDARS: set[str] = {
+    n.strip() for n in os.environ.get("EXCLUDED_CALENDARS", "").split(",") if n.strip()
+}
+
+# Obsidian vault (optional): restricted Nextcloud user that only sees the vault
+OBSIDIAN_NC_USER: str = os.environ.get("OBSIDIAN_NC_USER", "")
+OBSIDIAN_NC_PASSWORD: str = os.environ.get("OBSIDIAN_NC_PASSWORD", "")
+OBSIDIAN_VAULT_PATH: str = os.environ.get("OBSIDIAN_VAULT_PATH", "")
 
 # ── FastMCP instance ───────────────────────────────────────────────────────────
 _oauth_provider = SimpleOAuthProvider(
-    OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_REDIRECT_URI, RESOURCE_SERVER_URL
+    OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_REDIRECT_URI, RESOURCE_SERVER_URL,
+    tokens_file=STATE_DIR / "tokens.json",
 )
 
 _external_host = urlparse(RESOURCE_SERVER_URL).netloc
@@ -112,6 +143,8 @@ mcp = FastMCP(
         issuer_url=AnyHttpUrl(RESOURCE_SERVER_URL),
         resource_server_url=AnyHttpUrl(RESOURCE_SERVER_URL),
         required_scopes=["mcp"],
+        # Our own authorization server only issues tokens for this one resource.
+        validate_token_resource=False,
         client_registration_options=ClientRegistrationOptions(enabled=False),
     ),
 )
@@ -125,15 +158,21 @@ def _caldav_client() -> caldav.DAVClient:
     )
 
 
+def _visible_calendars(client: caldav.DAVClient) -> list[caldav.Calendar]:
+    """All calendars except those listed in EXCLUDED_CALENDARS."""
+    return [
+        cal for cal in client.principal().calendars()
+        if (cal.get_display_name() or "") not in EXCLUDED_CALENDARS
+    ]
+
+
 def _get_calendar(client: caldav.DAVClient, name: str) -> caldav.Calendar:
-    """Find a calendar by display name; raise ValueError if missing."""
-    principal = client.principal()
-    for cal in principal.calendars():
+    """Find a visible calendar by display name; raise ValueError if missing."""
+    calendars = _visible_calendars(client)
+    for cal in calendars:
         if cal.get_display_name() == name:
             return cal
-    names = ", ".join(
-        repr(c.get_display_name()) for c in principal.calendars() if c.get_display_name()
-    )
+    names = ", ".join(repr(c.get_display_name()) for c in calendars if c.get_display_name())
     raise ValueError(f"Calendar '{name}' not found. Available: [{names}]")
 
 
@@ -148,6 +187,34 @@ def _parse_dt(value: str) -> date | datetime:
     if "T" in value:
         return datetime.fromisoformat(value)
     return date.fromisoformat(value)
+
+
+def _parse_range_bound(value: str) -> datetime:
+    """Parse a search bound; naive values are taken in TIMEZONE."""
+    parsed = _parse_dt(value)
+    if not isinstance(parsed, datetime):
+        parsed = datetime(parsed.year, parsed.month, parsed.day)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=TIMEZONE)
+    return parsed
+
+
+def _fmt_when(value) -> str:
+    """Human-readable date/datetime in TIMEZONE."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(TIMEZONE)
+        return value.strftime("%Y-%m-%d %H:%M")
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
+
+
+def _prop_dt(component, key: str):
+    prop = component.get(key)
+    return prop.dt if prop is not None and hasattr(prop, "dt") else None
 
 
 _CLAUDE_PROP = "x-claude-created"
@@ -239,6 +306,19 @@ def _build_rrule(
     return rule
 
 
+def _calendars_by_kind(client: caldav.DAVClient, kind: str) -> list[caldav.Calendar]:
+    """All calendars that support the given component kind (VEVENT / VTODO)."""
+    result = []
+    for cal in _visible_calendars(client):
+        try:
+            supported = cal.get_supported_components()
+        except Exception:
+            supported = ["VEVENT", "VTODO"]
+        if kind in supported:
+            result.append(cal)
+    return result
+
+
 def _assert_claude_created(component) -> None:
     """Raise ValueError if X-CLAUDE-CREATED is not TRUE."""
     val = component.get(_CLAUDE_PROP)
@@ -249,7 +329,7 @@ def _assert_claude_created(component) -> None:
 
 
 # ── CalDAV lookup ──────────────────────────────────────────────────────────────
-def _find_event_by_uid(uid: str) -> tuple[caldav.CalendarObjectResource, object]:
+def _find_event_by_uid(uid: str) -> tuple[caldav.CalendarObjectResource, Calendar, object]:
     """Search for a VEVENT by UID across personal and family calendars."""
     client = _caldav_client()
     for cal_name in [CALENDAR_NAME, FAMILY_CALENDAR_NAME]:
@@ -261,32 +341,37 @@ def _find_event_by_uid(uid: str) -> tuple[caldav.CalendarObjectResource, object]
             ical = Calendar.from_ical(obj.data)
             for component in ical.walk():
                 if component.name == "VEVENT" and str(component.get("uid", "")) == uid:
-                    return obj, component
+                    return obj, ical, component
     raise ValueError(
         f"Kein Event mit UID '{uid}' in '{CALENDAR_NAME}' oder '{FAMILY_CALENDAR_NAME}' gefunden."
     )
 
 
-def _find_todo_by_uid(uid: str) -> tuple[caldav.CalendarObjectResource, object]:
-    """Search for a VTODO by UID in the tasks calendar."""
+def _find_todo_by_uid(
+    uid: str, all_lists: bool = False
+) -> tuple[caldav.CalendarObjectResource, Calendar, object]:
+    """Search for a VTODO by UID in the tasks calendar (or in every task list)."""
     client = _caldav_client()
-    try:
-        cal = _get_calendar(client, TASKS_CALENDAR_NAME)
-    except ValueError:
-        raise ValueError(f"Aufgaben-Kalender '{TASKS_CALENDAR_NAME}' nicht gefunden.")
-    for obj in cal.search(uid=uid, todo=True):
-        ical = Calendar.from_ical(obj.data)
-        for component in ical.walk():
-            if component.name == "VTODO" and str(component.get("uid", "")) == uid:
-                return obj, component
-    raise ValueError(f"Kein Todo mit UID '{uid}' im Kalender '{TASKS_CALENDAR_NAME}' gefunden.")
+    if all_lists:
+        cals = _calendars_by_kind(client, "VTODO")
+    else:
+        try:
+            cals = [_get_calendar(client, TASKS_CALENDAR_NAME)]
+        except ValueError:
+            raise ValueError(f"Aufgaben-Kalender '{TASKS_CALENDAR_NAME}' nicht gefunden.")
+    for cal in cals:
+        for obj in cal.search(uid=uid, todo=True, include_completed=True):
+            ical = Calendar.from_ical(obj.data)
+            for component in ical.walk():
+                if component.name == "VTODO" and str(component.get("uid", "")) == uid:
+                    return obj, ical, component
+    where = "einer Aufgabenliste" if all_lists else f"'{TASKS_CALENDAR_NAME}'"
+    raise ValueError(f"Kein Todo mit UID '{uid}' in {where} gefunden.")
 
 
-def _save_component(obj: caldav.CalendarObjectResource, component) -> None:
-    """Rebuild the iCal wrapper around a patched component and save it."""
-    wrapper = _base_calendar()
-    wrapper.add_component(component)
-    obj.data = wrapper.to_ical().decode()
+def _save_calendar(obj: caldav.CalendarObjectResource, ical: Calendar) -> None:
+    """Save the full (patched) VCALENDAR, keeping VTIMEZONEs and recurrence overrides."""
+    obj.data = ical.to_ical().decode()
     obj.save()
 
 
@@ -320,6 +405,10 @@ def _classify_error(err_text: str) -> str:
 
 def _error_response(context: str, e: Exception) -> str:
     tb = traceback.format_exc()
+    if isinstance(e, (VaultError, ValueError)):
+        # Expected, user-facing errors: no traceback noise
+        logger.warning(f"{context}: {e}")
+        return f"ERROR in {context}: {e}"
     logger.exception(f"{context} failed: {e}")
     hint = _classify_error(str(e) + tb)
     return (
@@ -372,7 +461,157 @@ def _create_event_in_calendar(
     return f"Event '{title}' created successfully (UID: {uid})"
 
 
-# ── Tools ──────────────────────────────────────────────────────────────────────
+# ── Tools: read ────────────────────────────────────────────────────────────────
+_READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+_DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def list_calendars() -> str:
+    """List all calendars and task lists of the Nextcloud account."""
+    try:
+        client = _caldav_client()
+        lines = []
+        for cal in _visible_calendars(client):
+            try:
+                kinds = ",".join(cal.get_supported_components())
+            except Exception:
+                kinds = "?"
+            name = cal.get_display_name() or str(cal.url)
+            marks = []
+            if name == CALENDAR_NAME:
+                marks.append("create_event")
+            if name == FAMILY_CALENDAR_NAME:
+                marks.append("create_family_event")
+            if name == TASKS_CALENDAR_NAME:
+                marks.append("create_todo")
+            suffix = f"  <- {', '.join(marks)}" if marks else ""
+            lines.append(f"- {name} [{kinds}]{suffix}")
+        return "\n".join(lines) or "Keine Kalender gefunden."
+    except Exception as e:
+        return _error_response("list_calendars", e)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def list_events(start: str, end: str, calendar: str | None = None) -> str:
+    """List calendar events in a time range. Recurring events are expanded.
+
+    Args:
+        start:    Range start, ISO 8601: "2026-12-09" or "2026-12-09T08:00".
+                  Times without offset are interpreted in the server's time zone.
+        end:      Range end (exclusive), same format. Max. 400 days after start.
+        calendar: Display name of one calendar; omit to search all calendars.
+
+    Returns:
+        One line per occurrence: start - end | title | calendar | location | UID.
+    """
+    try:
+        dt_start = _parse_range_bound(start)
+        dt_end = _parse_range_bound(end)
+        if dt_end <= dt_start:
+            raise ValueError("'end' muss nach 'start' liegen.")
+        if dt_end - dt_start > timedelta(days=400):
+            raise ValueError("Zeitraum zu groß (max. 400 Tage).")
+        client = _caldav_client()
+        cals = [_get_calendar(client, calendar)] if calendar else _calendars_by_kind(client, "VEVENT")
+
+        rows = []
+        for cal in cals:
+            cal_name = cal.get_display_name()
+            for obj in cal.search(start=dt_start, end=dt_end, event=True, expand=True):
+                for comp in Calendar.from_ical(obj.data).walk("VEVENT"):
+                    ev_start = _prop_dt(comp, "dtstart")
+                    ev_end = _prop_dt(comp, "dtend")
+                    sort_key = _parse_range_bound(ev_start.isoformat()) if ev_start else dt_start
+                    parts = [
+                        f"{_fmt_when(ev_start)} - {_fmt_when(ev_end)}",
+                        str(comp.get("summary", "(ohne Titel)")),
+                        cal_name,
+                    ]
+                    if comp.get("location"):
+                        parts.append(f"Ort: {comp.get('location')}")
+                    if comp.get("rrule") or comp.get("recurrence-id"):
+                        parts.append("wiederkehrend")
+                    if str(comp.get(_CLAUDE_PROP, "")).upper() == _CLAUDE_VALUE:
+                        parts.append("von Claude")
+                    parts.append(f"UID: {comp.get('uid', '')}")
+                    rows.append((sort_key, " | ".join(parts)))
+        rows.sort(key=lambda r: r[0])
+        if not rows:
+            return f"Keine Termine zwischen {start} und {end}."
+        return f"{len(rows)} Termine:\n" + "\n".join(r[1] for r in rows)
+    except Exception as e:
+        return _error_response("list_events", e)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def list_todos(include_completed: bool = False, calendar: str | None = None) -> str:
+    """List tasks from Nextcloud Tasks.
+
+    Args:
+        include_completed: Also list completed tasks (default: only open ones).
+        calendar:          Task list display name; omit for the default task list.
+                           Use "*" for all task lists.
+
+    Returns:
+        One line per task: status | due | priority | title | list | UID.
+    """
+    try:
+        client = _caldav_client()
+        if calendar == "*":
+            cals = _calendars_by_kind(client, "VTODO")
+        else:
+            cals = [_get_calendar(client, calendar or TASKS_CALENDAR_NAME)]
+        rows = []
+        for cal in cals:
+            cal_name = cal.get_display_name()
+            for obj in cal.search(todo=True, include_completed=include_completed):
+                for comp in Calendar.from_ical(obj.data).walk("VTODO"):
+                    status = str(comp.get("status", "NEEDS-ACTION"))
+                    done = status == "COMPLETED"
+                    due = _prop_dt(comp, "due")
+                    parts = [
+                        "[x]" if done else "[ ]",
+                        f"fällig {_fmt_when(due)}" if due else "ohne Datum",
+                    ]
+                    prio = int(comp.get("priority", 0) or 0)
+                    if prio:
+                        parts.append(f"Prio {prio}")
+                    parts.append(str(comp.get("summary", "(ohne Titel)")))
+                    parts.append(cal_name)
+                    parts.append(f"UID: {comp.get('uid', '')}")
+                    due_key = _fmt_when(due) or "9999"
+                    rows.append(((done, due_key), " | ".join(parts)))
+        rows.sort(key=lambda r: r[0])
+        if not rows:
+            return "Keine Aufgaben gefunden."
+        return f"{len(rows)} Aufgaben:\n" + "\n".join(r[1] for r in rows)
+    except Exception as e:
+        return _error_response("list_todos", e)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                      idempotent_hint=True, open_world_hint=False))
+def complete_todo(uid: str) -> str:
+    """Mark a task as completed (works for every task, not only Claude-created ones).
+
+    Args:
+        uid: UID of the task (from list_todos or create_todo).
+    """
+    try:
+        obj, ical, component = _find_todo_by_uid(uid, all_lists=True)
+        _set_or_add(component, "status", "COMPLETED")
+        _set_or_add(component, "percent-complete", 100)
+        _set_or_add(component, "completed", datetime.now(timezone.utc))
+        _set_or_add(component, "last-modified", datetime.now(timezone.utc))
+        _save_calendar(obj, ical)
+        logger.info(f"complete_todo OK uid={uid!r}")
+        return f"Todo '{component.get('summary', uid)}' als erledigt markiert."
+    except Exception as e:
+        return _error_response("complete_todo", e)
+
+
+# ── Tools: write ───────────────────────────────────────────────────────────────
 @mcp.tool()
 def create_event(
     title: str,
@@ -501,7 +740,7 @@ def create_todo(
         return _error_response("create_todo", e)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE)
 def delete_event(uid: str) -> str:
     """Delete a Claude-created calendar event by UID.
 
@@ -514,7 +753,7 @@ def delete_event(uid: str) -> str:
         Confirmation message.
     """
     try:
-        obj, component = _find_event_by_uid(uid)
+        obj, ical, component = _find_event_by_uid(uid)
         _assert_claude_created(component)
         obj.delete()
         logger.info(f"delete_event OK uid={uid!r}")
@@ -523,7 +762,7 @@ def delete_event(uid: str) -> str:
         return _error_response("delete_event", e)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE)
 def delete_todo(uid: str) -> str:
     """Delete a Claude-created todo by UID.
 
@@ -536,7 +775,7 @@ def delete_todo(uid: str) -> str:
         Confirmation message.
     """
     try:
-        obj, component = _find_todo_by_uid(uid)
+        obj, ical, component = _find_todo_by_uid(uid)
         _assert_claude_created(component)
         obj.delete()
         logger.info(f"delete_todo OK uid={uid!r}")
@@ -581,7 +820,7 @@ def update_event(
         Confirmation message.
     """
     try:
-        obj, component = _find_event_by_uid(uid)
+        obj, ical, component = _find_event_by_uid(uid)
         _assert_claude_created(component)
 
         if title is not None:
@@ -602,7 +841,7 @@ def update_event(
                 recurrence_until, recurrence_count,
             ))
 
-        _save_component(obj, component)
+        _save_calendar(obj, ical)
         logger.info(f"update_event OK uid={uid!r}")
         return f"Event with UID '{uid}' updated successfully."
     except Exception as e:
@@ -630,7 +869,7 @@ def update_todo(
         Confirmation message.
     """
     try:
-        obj, component = _find_todo_by_uid(uid)
+        obj, ical, component = _find_todo_by_uid(uid)
         _assert_claude_created(component)
 
         if title is not None:
@@ -640,11 +879,23 @@ def update_todo(
         if description is not None:
             _set_or_add(component, "description", vText(description))
 
-        _save_component(obj, component)
+        _save_calendar(obj, ical)
         logger.info(f"update_todo OK uid={uid!r}")
         return f"Todo with UID '{uid}' updated successfully."
     except Exception as e:
         return _error_response("update_todo", e)
+
+
+# ── Obsidian ───────────────────────────────────────────────────────────────────
+if OBSIDIAN_NC_USER and OBSIDIAN_NC_PASSWORD:
+    register_note_tools(
+        mcp,
+        Vault(NEXTCLOUD_URL, OBSIDIAN_NC_USER, OBSIDIAN_NC_PASSWORD, OBSIDIAN_VAULT_PATH),
+        _error_response,
+    )
+    logger.info(f"Obsidian tools enabled (user={OBSIDIAN_NC_USER!r}, vault={OBSIDIAN_VAULT_PATH!r})")
+else:
+    logger.info("Obsidian tools disabled (OBSIDIAN_NC_USER / OBSIDIAN_NC_PASSWORD not set)")
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────

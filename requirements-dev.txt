@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest>=8
+pytest-asyncio>=0.23
+radicale>=3.2
+wsgidav>=4.3
+cheroot>=10
