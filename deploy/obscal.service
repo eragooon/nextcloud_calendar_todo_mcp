@@ -1,0 +1,37 @@
+# systemd unit for obscal, the MCP server for Nextcloud calendar, tasks and Obsidian.
+#
+# Install:
+#   sudo cp deploy/obscal.service /etc/systemd/system/obscal.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now obscal
+#
+# Assumes a dedicated user 'obscal', code in /opt/obscal with a venv
+# at /opt/obscal/.venv; all settings are read from /opt/obscal/.env.
+
+[Unit]
+Description=obscal MCP server (Nextcloud calendar, tasks, Obsidian)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=obscal
+Group=obscal
+WorkingDirectory=/opt/obscal
+Environment=STATE_DIR=/var/lib/obscal
+ExecStart=/opt/obscal/.venv/bin/python3 server.py
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/obscal
+StateDirectory=obscal
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

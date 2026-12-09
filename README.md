@@ -1,4 +1,4 @@
-# Nextcloud MCP Server — Kalender, Aufgaben, Obsidian
+# obscal — Nextcloud-Kalender, Aufgaben und Obsidian für Claude
 
 MCP-Server (Model Context Protocol), über den Claude (claude.ai) auf den
 Nextcloud-Kalender, Nextcloud Tasks und den in Nextcloud synchronisierten
@@ -51,17 +51,17 @@ Authorization Server, `auth.py`) · Caddy auf dem VPS.
 ## Installation auf `mcps` (10.0.0.213)
 
 **Kurzfassung:** `.env` ausfüllen, dann `sudo bash deploy/install.sh`. Das Skript
-erledigt die Schritte 1–3 (User, Code nach `/opt/nextcloud_mcp`, venv, systemd) und
+erledigt die Schritte 1–3 (User, Code nach `/opt/obscal`, venv, systemd) und
 prüft den Dienst lokal und öffentlich. Für Updates einfach erneut ausführen.
 Die Einzelschritte zum Nachvollziehen:
 
 ### 1 — Code und venv
 
 ```bash
-sudo useradd --system --home /opt/nextcloud_mcp --shell /usr/sbin/nologin nextcloud-mcp
-sudo git clone <repo> /opt/nextcloud_mcp      # oder Dateien kopieren
-sudo python3 -m venv /opt/nextcloud_mcp/.venv
-sudo /opt/nextcloud_mcp/.venv/bin/pip install -r /opt/nextcloud_mcp/requirements.txt
+sudo useradd --system --home /opt/obscal --shell /usr/sbin/nologin obscal
+sudo git clone <repo> /opt/obscal      # oder Dateien kopieren
+sudo python3 -m venv /opt/obscal/.venv
+sudo /opt/obscal/.venv/bin/pip install -r /opt/obscal/requirements.txt
 ```
 
 ### 2 — Konfiguration: eine `.env`
@@ -72,22 +72,22 @@ Erklärungen zu jedem Wert ist `.env.example`; auszufüllen ist alles mit
 Werte im Log.
 
 ```bash
-sudo cp /opt/nextcloud_mcp/.env.example /opt/nextcloud_mcp/.env   # falls noch keine da ist
-sudo chown root:nextcloud-mcp /opt/nextcloud_mcp/.env
-sudo chmod 640 /opt/nextcloud_mcp/.env
-sudoedit /opt/nextcloud_mcp/.env
+sudo cp /opt/obscal/.env.example /opt/obscal/.env   # falls noch keine da ist
+sudo chown root:obscal /opt/obscal/.env
+sudo chmod 640 /opt/obscal/.env
+sudoedit /opt/obscal/.env
 ```
 
 ### 3 — Dienst
 
 ```bash
-sudo cp /opt/nextcloud_mcp/deploy/nextcloud-mcp.service /etc/systemd/system/
+sudo cp /opt/obscal/deploy/obscal.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now nextcloud-mcp
-journalctl -u nextcloud-mcp -f
+sudo systemctl enable --now obscal
+journalctl -u obscal -f
 ```
 
-Refresh-Tokens und Logdatei liegen in `/var/lib/nextcloud_mcp`.
+Refresh-Tokens und Logdatei liegen in `/var/lib/obscal`.
 
 ### 4 — Caddy auf dem VPS
 
@@ -134,7 +134,7 @@ Pfadlayout); echte Accounts werden nicht berührt.
 
 | Problem | Prüfen |
 |---|---|
-| claude.ai meldet 502 | Läuft `nextcloud-mcp` auf `mcps`? Erreicht der VPS `10.0.0.213:9001` über WireGuard? |
+| claude.ai meldet 502 | Läuft `obscal` auf `mcps`? Erreicht der VPS `10.0.0.213:9001` über WireGuard? |
 | `401` bei `/mcp` | OAuth-Flow in claude.ai erneut starten (Connector trennen/verbinden) |
 | `Calendar 'X' not found` | Anzeigenamen in der `.env` mit `list_calendars` abgleichen |
 | `[Auth]` bei Notizen | Passwort des `obsidian_user`, `OBSIDIAN_VAULT_PATH` korrekt? |

@@ -61,7 +61,7 @@ _LOG_FMT = "{time:YYYY-MM-DD HH:mm:ss} | {level:<8} | {message}"
 logger.remove()
 logger.add(sys.stderr, level="INFO", format=_LOG_FMT)
 
-_log_file = STATE_DIR / "nextcloud-mcp.log"
+_log_file = STATE_DIR / "obscal.log"
 try:
     logger.add(
         _log_file,
@@ -132,7 +132,7 @@ _transport_security = TransportSecuritySettings(
 )
 
 mcp = FastMCP(
-    "calendar-todo",
+    "obscal",
     host=HOST,
     port=PORT,
     stateless_http=True,
@@ -178,7 +178,7 @@ def _get_calendar(client: caldav.DAVClient, name: str) -> caldav.Calendar:
 
 def _base_calendar() -> Calendar:
     cal = Calendar()
-    cal.add("prodid", "-//calendar-todo-mcp//calendar-todo-mcp//EN")
+    cal.add("prodid", "-//obscal//obscal//EN")
     cal.add("version", "2.0")
     return cal
 

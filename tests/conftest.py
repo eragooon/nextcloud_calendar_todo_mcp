@@ -91,7 +91,7 @@ os.environ.update({
     "TASKS_CALENDAR_NAME": "Tasks",
     "OAUTH_CLIENT_ID": "test-client",
     "OAUTH_CLIENT_SECRET": "test-secret",
-    "RESOURCE_SERVER_URL": "https://nextcloud-mcp.example.org",
+    "RESOURCE_SERVER_URL": "https://obscal.example.org",
     "OBSIDIAN_NC_USER": OBS_USER,
     "OBSIDIAN_NC_PASSWORD": OBS_PW,
     "OBSIDIAN_VAULT_PATH": "Obsidian/Vault",
