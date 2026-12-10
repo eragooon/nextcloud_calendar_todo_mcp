@@ -5,7 +5,7 @@ Nextcloud-Kalender, Nextcloud Tasks und den in Nextcloud synchronisierten
 Obsidian-Vault zugreift.
 
 ```
-claude.ai ──HTTPS──> VPS (Caddy, obscal.utevo.de) ──WireGuard──> mcps 10.0.0.213:9001
+claude.ai ──HTTPS──> VPS (Caddy, obscal.example.com) ──WireGuard──> VM 192.168.1.50:9001
                                                                              │
                                           ┌──────────────────────────────────┴──────────┐
                                 CalDAV (Haupt-User, App-Passwort)       WebDAV (obsidian_user)
@@ -55,7 +55,7 @@ Authorization Server, `auth.py`) · Caddy auf dem VPS.
 
 ---
 
-## Installation auf `mcps` (10.0.0.213)
+## Installation auf der VM (Beispiel: 192.168.1.50)
 
 **Kurzfassung:** `.env` ausfüllen, dann `sudo bash deploy/install.sh`. Das Skript
 erledigt die Schritte 1–3 (User, Code nach `/opt/obscal`, venv, systemd) und
@@ -98,25 +98,25 @@ Refresh-Tokens und Logdatei liegen in `/var/lib/obscal`.
 
 ### 4 — Caddy auf dem VPS
 
-1. DNS: `obscal.utevo.de` als A/AAAA-Record auf den VPS.
+1. DNS: `obscal.example.com` als A/AAAA-Record auf den VPS.
 2. Den Block aus [`deploy/Caddyfile`](deploy/Caddyfile) in `/etc/caddy/Caddyfile`
    eintragen, `caddy validate …` und `systemctl reload caddy`.
-3. Optional auf `mcps` Port 9001 per Firewall auf die WireGuard-Adresse des VPS
+3. Optional auf der VM Port 9001 per Firewall auf die WireGuard-Adresse des VPS
    beschränken.
 
 ### 5 — Smoke-Test
 
 ```bash
-curl -s https://obscal.utevo.de/.well-known/oauth-authorization-server | python3 -m json.tool
+curl -s https://obscal.example.com/.well-known/oauth-authorization-server | python3 -m json.tool
 # MCP-Endpoint ohne Token → 401
-curl -s -o /dev/null -w "%{http_code}\n" -X POST https://obscal.utevo.de/mcp
+curl -s -o /dev/null -w "%{http_code}\n" -X POST https://obscal.example.com/mcp
 ```
 
 ### 6 — In claude.ai verbinden
 
 Einstellungen → Connectors → *Custom connector hinzufügen*:
 
-- URL: `https://obscal.utevo.de/mcp`
+- URL: `https://obscal.example.com/mcp`
 - Erweitert: OAuth Client ID und Client Secret aus der `.env`
 
 Danach z. B.:
@@ -141,7 +141,7 @@ Pfadlayout); echte Accounts werden nicht berührt.
 
 | Problem | Prüfen |
 |---|---|
-| claude.ai meldet 502 | Läuft `obscal` auf `mcps`? Erreicht der VPS `10.0.0.213:9001` über WireGuard? |
+| claude.ai meldet 502 | Läuft `obscal` auf der VM? Erreicht der VPS `192.168.1.50:9001` über WireGuard? |
 | `401` bei `/mcp` | OAuth-Flow in claude.ai erneut starten (Connector trennen/verbinden) |
 | `Calendar 'X' not found` | Anzeigenamen in der `.env` mit `list_calendars` abgleichen |
 | `[Auth]` bei Notizen | Passwort des `obsidian_user`, `OBSIDIAN_VAULT_PATH` korrekt? |

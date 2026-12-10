@@ -95,18 +95,18 @@ async def test_update_event_keeps_tag_and_changes_title():
 async def test_excluded_calendar_is_invisible(monkeypatch):
     import server
     principal = _radicale_client().principal()
-    if "Fremd (Simone)" not in {c.get_display_name() for c in principal.calendars()}:
-        cal = principal.make_calendar(name="Fremd (Simone)",
+    if "Fremd (Alex)" not in {c.get_display_name() for c in principal.calendars()}:
+        cal = principal.make_calendar(name="Fremd (Alex)",
                                       supported_calendar_component_set=["VEVENT"])
         cal.save_event(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\n"
-            "UID:simone-1\r\nDTSTAMP:20261201T100000Z\r\nDTSTART:20270601T100000Z\r\n"
-            "DTEND:20270601T110000Z\r\nSUMMARY:Privat Simone\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
-    assert "Privat Simone" in await call("list_events", start="2027-06-01", end="2027-06-02")
+            "UID:alex-1\r\nDTSTAMP:20261201T100000Z\r\nDTSTART:20270601T100000Z\r\n"
+            "DTEND:20270601T110000Z\r\nSUMMARY:Privat Alex\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    assert "Privat Alex" in await call("list_events", start="2027-06-01", end="2027-06-02")
 
-    monkeypatch.setattr(server, "EXCLUDED_CALENDARS", {"Fremd (Simone)"})
-    assert "Privat Simone" not in await call("list_events", start="2027-06-01", end="2027-06-02")
-    assert "Simone" not in await call("list_calendars")
+    monkeypatch.setattr(server, "EXCLUDED_CALENDARS", {"Fremd (Alex)"})
+    assert "Privat Alex" not in await call("list_events", start="2027-06-01", end="2027-06-02")
+    assert "Alex" not in await call("list_calendars")
     direct = await call("list_events", start="2027-06-01", end="2027-06-02",
-                        calendar="Fremd (Simone)")
+                        calendar="Fremd (Alex)")
     assert direct.startswith("ERROR") and "not found" in direct

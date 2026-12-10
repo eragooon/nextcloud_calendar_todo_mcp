@@ -1,5 +1,5 @@
 # Site block for Caddy on the VPS. The VPS reaches the home network via
-# WireGuard; 10.0.0.213 is the LAN address of the VM running the server.
+# WireGuard; 192.168.1.50 is the LAN address of the VM running the server.
 # Add this to /etc/caddy/Caddyfile on the VPS, then:
 #   sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 #   sudo systemctl reload caddy
@@ -7,6 +7,6 @@
 # Authentication is done by the server itself (OAuth 2.0 for claude.ai), so
 # Caddy forwards everything: /mcp, /authorize, /token and /.well-known/*.
 
-obscal.utevo.de {
-	reverse_proxy 10.0.0.213:9001
+obscal.example.com {
+	reverse_proxy 192.168.1.50:9001
 }
